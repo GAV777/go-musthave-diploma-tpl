@@ -42,6 +42,7 @@ func main() {
 	logger.Info("Config loaded",
 		"run_address", cfg.RunAddress,
 		"accrual_address", cfg.AccrualSystemAddress,
+		"jwt_secret", "***",
 	)
 
 	// Создаем контекст для graceful shutdown
@@ -60,7 +61,7 @@ func main() {
 
 	// Инициализируем сервисы
 	// Используем хранилища как реализации интерфейсов repository
-	tokenManager := auth.NewTokenManager("gophermart-secret-key", time.Hour*24*30)
+	tokenManager := auth.NewTokenManager(cfg.JWTSecret, time.Hour*24*30)
 	userService := services.NewUserService(store.Users, tokenManager)
 	orderService := services.NewOrderService(store.Orders, store.Balance)
 
@@ -69,12 +70,27 @@ func main() {
 		accrual.WithTimeout(time.Second*30),
 	)
 
-	// Инициализируем воркер обработки заказов с опциями
-	orderWorker := worker.New(worker.NewConfig(
+	// Инициализируем конфигурацию воркера с опциями
+	workerCfg, err := worker.BuildConfig(
 		worker.WithPollInterval(time.Second*1),
 		worker.WithBatchLimit(10),
 		worker.WithRetryDelay(time.Second*60),
-	), orderService, accrualClient)
+	)
+	if err != nil {
+		logger.ErrorWithStack("Failed to build worker config", err)
+		os.Exit(1)
+	}
+
+	// Инициализируем воркер обработки заказов с опциями
+	orderWorker, err := worker.New(
+		worker.WithConfig(workerCfg),
+		worker.WithOrderService(orderService),
+		worker.WithAccrualClient(accrualClient),
+	)
+	if err != nil {
+		logger.ErrorWithStack("Failed to create worker", err)
+		os.Exit(1)
+	}
 
 	// Запускаем воркер
 	orderWorker.Run(ctx)

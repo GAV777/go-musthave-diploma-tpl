@@ -4,49 +4,48 @@ package worker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
 	"go-musthave-diploma-tpl/internal/accrual"
 	"go-musthave-diploma-tpl/internal/logger"
-	"go-musthave-diploma-tpl/internal/services"
+	"go-musthave-diploma-tpl/internal/storage"
 )
+
+// OrderServiceAPI интерфейс для взаимодействия с сервисом заказов
+// Определён рядом с потребителем (worker) для соблюдения DIP
+type OrderServiceAPI interface {
+	GetOrdersByStatus(ctx context.Context, status string, limit int) <-chan storage.Order
+	ProcessOrderAccrual(ctx context.Context, orderID int64, userID int64, status string, accrual *float64, orderNumber string) error
+	UpdateOrderStatus(ctx context.Context, orderID int64, status string, accrual *float64) error
+}
+
+// AccrualClient интерфейс для взаимодействия с системой расчёта начислений
+// Определён рядом с потребителем (worker) для соблюдения DIP
+type AccrualClient interface {
+	GetOrderInfo(ctx context.Context, number string) (*accrual.OrderInfo, error)
+}
+
+// Option универсальная функциональная опция с валидацией
+// Позволяет применять один и тот же паттерн для Config, Worker и других типов
+type Option[T any] func(T) error
+
+// Apply применяет набор опций к целевому объекту с валидацией
+func Apply[T any](target T, opts ...Option[T]) error {
+	for _, opt := range opts {
+		if err := opt(target); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // Config конфигурация воркера
 type Config struct {
 	pollInterval time.Duration
 	batchLimit   int
 	retryDelay   time.Duration
-}
-
-// Option функциональная опция для Config
-type Option func(*Config)
-
-// WithPollInterval устанавливает интервал опроса заказов
-func WithPollInterval(d time.Duration) Option {
-	return func(c *Config) {
-		if d > 0 {
-			c.pollInterval = d
-		}
-	}
-}
-
-// WithBatchLimit устанавливает максимальное количество заказов за один цикл
-func WithBatchLimit(n int) Option {
-	return func(c *Config) {
-		if n > 0 {
-			c.batchLimit = n
-		}
-	}
-}
-
-// WithRetryDelay устанавливает задержку перед повторной попыткой при rate limit
-func WithRetryDelay(d time.Duration) Option {
-	return func(c *Config) {
-		if d > 0 {
-			c.retryDelay = d
-		}
-	}
 }
 
 // DefaultConfig возвращает конфигурацию по умолчанию
@@ -58,13 +57,43 @@ func DefaultConfig() Config {
 	}
 }
 
-// NewConfig создаёт конфигурацию с применением опций
-func NewConfig(opts ...Option) Config {
-	cfg := DefaultConfig()
-	for _, opt := range opts {
-		opt(&cfg)
+// WithPollInterval устанавливает интервал опроса заказов
+func WithPollInterval(d time.Duration) Option[*Config] {
+	return func(c *Config) error {
+		if d > 0 {
+			c.pollInterval = d
+		}
+		return nil
 	}
-	return cfg
+}
+
+// WithBatchLimit устанавливает максимальное количество заказов за один цикл
+func WithBatchLimit(n int) Option[*Config] {
+	return func(c *Config) error {
+		if n > 0 {
+			c.batchLimit = n
+		}
+		return nil
+	}
+}
+
+// WithRetryDelay устанавливает задержку перед повторной попыткой при rate limit
+func WithRetryDelay(d time.Duration) Option[*Config] {
+	return func(c *Config) error {
+		if d > 0 {
+			c.retryDelay = d
+		}
+		return nil
+	}
+}
+
+// BuildConfig создаёт конфигурацию с применением опций
+func BuildConfig(opts ...Option[*Config]) (Config, error) {
+	cfg := DefaultConfig()
+	if err := Apply(&cfg, opts...); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
 }
 
 // PollInterval возвращает интервал опроса заказов
@@ -85,20 +114,54 @@ func (c Config) RetryDelay() time.Duration {
 // Worker фоновый воркер обработки заказов
 type Worker struct {
 	config        Config
-	orderService  *services.OrderService
-	accrualClient *accrual.Client
+	orderService  OrderServiceAPI
+	accrualClient AccrualClient
 	stopChan      chan struct{}
 	wg            sync.WaitGroup
 }
 
-// New создаёт новый воркер
-func New(config Config, orderService *services.OrderService, accrualClient *accrual.Client) *Worker {
-	return &Worker{
-		config:        config,
-		orderService:  orderService,
-		accrualClient: accrualClient,
-		stopChan:      make(chan struct{}),
+// WithOrderService устанавливает сервис заказов с валидацией
+func WithOrderService(s OrderServiceAPI) Option[*Worker] {
+	return func(w *Worker) error {
+		if s == nil {
+			return errors.New("order service cannot be nil")
+		}
+		w.orderService = s
+		return nil
 	}
+}
+
+// WithAccrualClient устанавливает клиент accrual системы с валидацией
+func WithAccrualClient(c AccrualClient) Option[*Worker] {
+	return func(w *Worker) error {
+		if c == nil {
+			return errors.New("accrual client cannot be nil")
+		}
+		w.accrualClient = c
+		return nil
+	}
+}
+
+// WithConfig устанавливает конфигурацию воркера
+func WithConfig(cfg Config) Option[*Worker] {
+	return func(w *Worker) error {
+		w.config = cfg
+		return nil
+	}
+}
+
+// New создаёт новый воркер с использованием функциональных опций
+func New(opts ...Option[*Worker]) (*Worker, error) {
+	w := &Worker{
+		config:   DefaultConfig(),
+		stopChan: make(chan struct{}),
+	}
+
+	if err := Apply(w, opts...); err != nil {
+		return nil, err
+	}
+
+	return w, nil
 }
 
 // Run запускает воркера в фоновом режиме
@@ -139,35 +202,23 @@ func (w *Worker) run(ctx context.Context) {
 // processOrders обрабатывает заказы
 func (w *Worker) processOrders(ctx context.Context) {
 	// Получаем заказы со статусом NEW и PROCESSING
-	newOrders, err := w.orderService.GetOrdersByStatus(ctx, "NEW", w.config.BatchLimit())
-	if err != nil {
-		logger.Error("Worker: failed to get NEW orders", "error", err)
-	} else {
-		logger.Debug("Worker: processing NEW orders", "count", len(newOrders))
-		for _, order := range newOrders {
-			select {
-			case <-ctx.Done():
-				logger.Info("Worker: context canceled during NEW orders processing")
-				return
-			default:
-				w.processOrder(ctx, order.ID, order.UserID, order.Number)
-			}
+	for order := range w.orderService.GetOrdersByStatus(ctx, "NEW", w.config.BatchLimit()) {
+		select {
+		case <-ctx.Done():
+			logger.Info("Worker: context canceled during NEW orders processing")
+			return
+		default:
+			w.processOrder(ctx, order.ID, order.UserID, order.Number)
 		}
 	}
 
-	processingOrders, err := w.orderService.GetOrdersByStatus(ctx, "PROCESSING", w.config.BatchLimit())
-	if err != nil {
-		logger.Error("Worker: failed to get PROCESSING orders", "error", err)
-	} else {
-		logger.Debug("Worker: processing PROCESSING orders", "count", len(processingOrders))
-		for _, order := range processingOrders {
-			select {
-			case <-ctx.Done():
-				logger.Info("Worker: context canceled during PROCESSING orders processing")
-				return
-			default:
-				w.processOrder(ctx, order.ID, order.UserID, order.Number)
-			}
+	for order := range w.orderService.GetOrdersByStatus(ctx, "PROCESSING", w.config.BatchLimit()) {
+		select {
+		case <-ctx.Done():
+			logger.Info("Worker: context canceled during PROCESSING orders processing")
+			return
+		default:
+			w.processOrder(ctx, order.ID, order.UserID, order.Number)
 		}
 	}
 }
@@ -184,14 +235,14 @@ func (w *Worker) processOrder(ctx context.Context, orderID int64, userID int64, 
 	info, err := w.accrualClient.GetOrderInfo(orderCtx, orderNumber)
 	if err != nil {
 		// Проверяем на rate limit
-		var rateLimitErr *accrual.RateLimitError
+		var rateLimitErr *RateLimitError
 		if errors.As(err, &rateLimitErr) {
 			// Rate limit - ждём и повторяем позже
 			logger.Warn("Worker: rate limit", "order", orderNumber, "retry_after", rateLimitErr.RetryAfter)
 			return
 		}
 
-		if errors.Is(err, accrual.ErrOrderNotFound) {
+		if errors.Is(err, ErrOrderNotFound) {
 			// Заказ не найден в системе accrual - оставляем как NEW для повторной попытки
 			logger.Debug("Worker: order not found in accrual system", "order", orderNumber)
 			return
@@ -257,3 +308,15 @@ func (w *Worker) Shutdown(ctx context.Context) error {
 		return ctx.Err()
 	}
 }
+
+// RateLimitError ошибка превышения лимита запросов
+type RateLimitError struct {
+	RetryAfter time.Duration
+}
+
+func (e *RateLimitError) Error() string {
+	return fmt.Sprintf("rate limit exceeded, retry after %v", e.RetryAfter)
+}
+
+// ErrOrderNotFound заказ не найден в системе accrual
+var ErrOrderNotFound = errors.New("order not found in accrual system")

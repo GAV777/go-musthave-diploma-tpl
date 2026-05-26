@@ -15,6 +15,8 @@ type Config struct {
 	DatabaseURI string
 	// AccrualSystemAddress — адрес системы расчёта начислений.
 	AccrualSystemAddress string
+	// JWTSecret — секретный ключ для подписи JWT-токенов.
+	JWTSecret string
 }
 
 // Load загружает конфигурацию из переменных окружения и флагов командной строки.
@@ -34,6 +36,7 @@ func LoadWithFlagSet(fs *flag.FlagSet) (*Config, error) {
 	fs.StringVar(&cfg.RunAddress, "a", getEnvDefault("RUN_ADDRESS", ":8080"), "Адрес и порт запуска HTTP-сервера")
 	fs.StringVar(&cfg.DatabaseURI, "d", getEnvDefault("DATABASE_URI", ""), "URI подключения к PostgreSQL")
 	fs.StringVar(&cfg.AccrualSystemAddress, "r", getEnvDefault("ACCRUAL_SYSTEM_ADDRESS", "http://localhost:8080"), "Адрес системы расчёта начислений")
+	fs.StringVar(&cfg.JWTSecret, "s", getEnvDefault("JWT_SECRET", "gophermart-secret-key"), "Секретный ключ для подписи JWT-токенов")
 
 	// Парсим флаги
 	err := fs.Parse(os.Args[1:])

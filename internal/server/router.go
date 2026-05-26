@@ -26,9 +26,9 @@ func RealIP(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Проверяем X-Forwarded-For и X-Real-IP заголовки
 		if ip := r.Header.Get("X-Forwarded-For"); ip != "" {
-			r = r.WithContext(context.WithValue(r.Context(), "remote_addr", ip))
+			r = r.WithContext(context.WithValue(r.Context(), remoteAddrKey, ip))
 		} else if ip := r.Header.Get("X-Real-IP"); ip != "" {
-			r = r.WithContext(context.WithValue(r.Context(), "remote_addr", ip))
+			r = r.WithContext(context.WithValue(r.Context(), remoteAddrKey, ip))
 		}
 		next.ServeHTTP(w, r)
 	})

@@ -67,7 +67,7 @@ func (s *OrderService) UploadOrder(ctx context.Context, userID int64, number str
 }
 
 // GetOrdersByUser получает все заказы пользователя
-func (s *OrderService) GetOrdersByUser(ctx context.Context, userID int64) ([]storage.Order, error) {
+func (s *OrderService) GetOrdersByUser(ctx context.Context, userID int64) <-chan storage.Order {
 	return s.orderRepo.GetByUser(ctx, userID)
 }
 
@@ -161,7 +161,7 @@ func (s *OrderService) ProcessOrderAccrual(ctx context.Context, orderID int64, u
 }
 
 // GetOrdersByStatus получает заказы по статусу
-func (s *OrderService) GetOrdersByStatus(ctx context.Context, status string, limit int) ([]storage.Order, error) {
+func (s *OrderService) GetOrdersByStatus(ctx context.Context, status string, limit int) <-chan storage.Order {
 	return s.orderRepo.GetOrdersByStatus(ctx, status, limit)
 }
 

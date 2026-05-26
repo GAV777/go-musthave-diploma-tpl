@@ -9,6 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"go-musthave-diploma-tpl/internal/logger"
 )
 
 // Ошибки репозитория заказов
@@ -86,41 +88,52 @@ func (r *OrderRepository) GetByNumber(ctx context.Context, number string) (*Orde
 }
 
 // GetByUser находит все заказы пользователя, отсортированные по времени загрузки (от новых к старым)
-func (r *OrderRepository) GetByUser(ctx context.Context, userID int64) ([]Order, error) {
-	query := `
-		SELECT id, user_id, number, status, accrual, uploaded_at
-		FROM orders
-		WHERE user_id = $1
-		ORDER BY uploaded_at DESC
-	`
+func (r *OrderRepository) GetByUser(ctx context.Context, userID int64) <-chan Order {
+	ch := make(chan Order)
 
-	rows, err := r.pool.Query(ctx, query, userID)
-	if err != nil {
-		return nil, fmt.Errorf("get orders by user: %w", err)
-	}
-	defer rows.Close()
+	go func() {
+		defer close(ch)
 
-	var orders []Order
-	for rows.Next() {
-		var order Order
-		if err := rows.Scan(
-			&order.ID,
-			&order.UserID,
-			&order.Number,
-			&order.Status,
-			&order.Accrual,
-			&order.UploadedAt,
-		); err != nil {
-			return nil, fmt.Errorf("scan order: %w", err)
+		query := `
+			SELECT id, user_id, number, status, accrual, uploaded_at
+			FROM orders
+			WHERE user_id = $1
+			ORDER BY uploaded_at DESC
+		`
+
+		rows, err := r.pool.Query(ctx, query, userID)
+		if err != nil {
+			logger.Error("get orders by user", "error", err)
+			return
 		}
-		orders = append(orders, order)
-	}
+		defer rows.Close()
 
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate orders: %w", err)
-	}
+		for rows.Next() {
+			var order Order
+			if err := rows.Scan(
+				&order.ID,
+				&order.UserID,
+				&order.Number,
+				&order.Status,
+				&order.Accrual,
+				&order.UploadedAt,
+			); err != nil {
+				logger.Error("scan order", "error", err)
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case ch <- order:
+			}
+		}
 
-	return orders, nil
+		if err := rows.Err(); err != nil {
+			logger.Error("iterate orders", "error", err)
+		}
+	}()
+
+	return ch
 }
 
 // GetByUserAndNumber находит заказ пользователя по номеру
@@ -168,41 +181,52 @@ func (r *OrderRepository) UpdateStatus(ctx context.Context, id int64, status str
 }
 
 // GetOrdersByStatus находит заказы по статусу
-func (r *OrderRepository) GetOrdersByStatus(ctx context.Context, status string, limit int) ([]Order, error) {
-	query := `
-		SELECT id, user_id, number, status, accrual, uploaded_at
-		FROM orders
-		WHERE status = $1
-		LIMIT $2
-	`
+func (r *OrderRepository) GetOrdersByStatus(ctx context.Context, status string, limit int) <-chan Order {
+	ch := make(chan Order, limit)
 
-	rows, err := r.pool.Query(ctx, query, status, limit)
-	if err != nil {
-		return nil, fmt.Errorf("get orders by status: %w", err)
-	}
-	defer rows.Close()
+	go func() {
+		defer close(ch)
 
-	var orders []Order
-	for rows.Next() {
-		var order Order
-		if err := rows.Scan(
-			&order.ID,
-			&order.UserID,
-			&order.Number,
-			&order.Status,
-			&order.Accrual,
-			&order.UploadedAt,
-		); err != nil {
-			return nil, fmt.Errorf("scan order: %w", err)
+		query := `
+			SELECT id, user_id, number, status, accrual, uploaded_at
+			FROM orders
+			WHERE status = $1
+			LIMIT $2
+		`
+
+		rows, err := r.pool.Query(ctx, query, status, limit)
+		if err != nil {
+			logger.Error("get orders by status", "error", err)
+			return
 		}
-		orders = append(orders, order)
-	}
+		defer rows.Close()
 
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate orders: %w", err)
-	}
+		for rows.Next() {
+			var order Order
+			if err := rows.Scan(
+				&order.ID,
+				&order.UserID,
+				&order.Number,
+				&order.Status,
+				&order.Accrual,
+				&order.UploadedAt,
+			); err != nil {
+				logger.Error("scan order", "error", err)
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case ch <- order:
+			}
+		}
 
-	return orders, nil
+		if err := rows.Err(); err != nil {
+			logger.Error("iterate orders", "error", err)
+		}
+	}()
+
+	return ch
 }
 
 // isOrderUniqueViolation проверяет нарушение уникальности номера заказа

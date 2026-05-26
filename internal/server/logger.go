@@ -13,6 +13,7 @@ type contextKey int
 
 const (
 	requestIDKey contextKey = iota
+	remoteAddrKey
 )
 
 // responseWriter обёртка для захвата статуса ответа

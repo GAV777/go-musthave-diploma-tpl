@@ -94,12 +94,10 @@ func (h *OrderHandler) GetOrders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Получаем заказы
-	orders, err := h.orderService.GetOrdersByUser(r.Context(), userID)
-	if err != nil {
-		logger.ErrorWithStack("GetOrders: failed to get orders", err, "user_id", userID)
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
-		return
+	// Получаем заказы и собираем в срез
+	var orders []storage.Order
+	for order := range h.orderService.GetOrdersByUser(r.Context(), userID) {
+		orders = append(orders, order)
 	}
 
 	if len(orders) == 0 {

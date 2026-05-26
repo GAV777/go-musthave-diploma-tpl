@@ -33,13 +33,13 @@ type OrderRepository interface {
 	// GetByNumber находит заказ по номеру.
 	GetByNumber(ctx context.Context, number string) (*storage.Order, error)
 	// GetByUser находит все заказы пользователя.
-	GetByUser(ctx context.Context, userID int64) ([]storage.Order, error)
+	GetByUser(ctx context.Context, userID int64) <-chan storage.Order
 	// GetByUserAndNumber находит заказ пользователя по номеру.
 	GetByUserAndNumber(ctx context.Context, userID int64, number string) (*storage.Order, error)
 	// UpdateStatus обновляет статус заказа.
 	UpdateStatus(ctx context.Context, id int64, status string, accrual *float64) error
 	// GetOrdersByStatus получает заказы по статусу.
-	GetOrdersByStatus(ctx context.Context, status string, limit int) ([]storage.Order, error)
+	GetOrdersByStatus(ctx context.Context, status string, limit int) <-chan storage.Order
 }
 
 // BalanceRepository определяет контракт для работы с балансом.
